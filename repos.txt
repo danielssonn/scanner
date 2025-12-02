@@ -1,0 +1,14 @@
+# Example repos file for maturity scanner
+# One repository per line in format: owner/repo
+# Lines starting with # are comments
+
+# Example public repos (replace with your repos)
+# facebook/react
+# microsoft/vscode
+# kubernetes/kubernetes
+
+# Your organization repos
+# your-org/service-a
+# your-org/service-b
+# your-org/service-c
+danielssonn/microfrontend
