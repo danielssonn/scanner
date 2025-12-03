@@ -133,6 +133,25 @@ class UserMetrics:
     total_deletions: int = 0
     repos_contributed_to: int = 0
 
+    # PR Author Quality metrics
+    pr_merge_rate: float = 0.0           # % of PRs that got merged
+    avg_pr_size: int = 0                  # avg lines changed per PR
+    avg_pr_comments_received: float = 0.0 # avg comments received on PRs
+    avg_pr_time_to_merge_hours: float = 0.0  # avg time from open to merge
+    prs_with_tests: int = 0               # PRs that include test files
+    prs_with_docs: int = 0                # PRs that include doc changes
+    self_merged_prs: int = 0              # PRs merged without review (bad)
+    reverted_prs: int = 0                 # PRs that were reverted (bad)
+
+    # PR Reviewer Quality metrics
+    reviews_given: int = 0                # total reviews given
+    reviews_with_comments: int = 0        # reviews that had substantive comments
+    avg_review_comments: float = 0.0      # avg comments per review
+    avg_review_turnaround_hours: float = 0.0  # avg time to first review
+    approvals_given: int = 0              # reviews that approved
+    changes_requested: int = 0            # reviews that requested changes
+    review_depth_score: float = 0.0       # calculated review quality score
+
     # Breakdown by repo
     contributions_by_repo: Dict[str, Dict] = field(default_factory=dict)
 
@@ -548,6 +567,8 @@ class UserScanner:
             self._analyze_prs(username, m)
             self._analyze_issues(username, m)
             self._analyze_reviews(username, m)
+            self._analyze_pr_author_quality(username, m)
+            self._analyze_pr_reviewer_quality(username, m)
             self._analyze_orgs(username, m)
             self._calculate_scores(m)
         except Exception as e:
@@ -648,6 +669,227 @@ class UserScanner:
         if reviews and 'total_count' in reviews:
             m.total_pr_reviews = reviews['total_count']
 
+    def _analyze_pr_author_quality(self, username: str, m: UserMetrics):
+        """Analyze quality of PRs authored by user."""
+        # Get recent PRs by user with details
+        prs = self.client.get("search/issues", {
+            'q': f'author:{username} type:pr',
+            'sort': 'created',
+            'order': 'desc',
+            'per_page': 100
+        })
+
+        if not prs or 'items' not in prs:
+            return
+
+        pr_items = prs.get('items', [])
+        if not pr_items:
+            return
+
+        merged_count = 0
+        total_comments = 0
+        merge_times = []
+        tests_count = 0
+        docs_count = 0
+        self_merged = 0
+        reverted = 0
+        total_size = 0
+        size_count = 0
+
+        for pr in pr_items[:50]:  # Sample 50 PRs for detailed analysis
+            pr_url = pr.get('pull_request', {}).get('url', '')
+            if not pr_url:
+                continue
+
+            # Extract owner/repo/number from URL
+            parts = pr_url.split('/')
+            if len(parts) < 5:
+                continue
+
+            owner, repo, _, pr_number = parts[-4], parts[-3], parts[-2], parts[-1]
+
+            # Get detailed PR info
+            pr_detail = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}")
+            if not pr_detail:
+                continue
+
+            # Check if merged
+            if pr_detail.get('merged'):
+                merged_count += 1
+
+                # Calculate time to merge
+                try:
+                    created = datetime.fromisoformat(pr_detail['created_at'].replace('Z', '+00:00'))
+                    merged = datetime.fromisoformat(pr_detail['merged_at'].replace('Z', '+00:00'))
+                    merge_hours = (merged - created).total_seconds() / 3600
+                    merge_times.append(merge_hours)
+                except (KeyError, ValueError):
+                    pass
+
+                # Check for self-merge (author merged without review)
+                merged_by = pr_detail.get('merged_by', {}).get('login', '').lower()
+                if merged_by == username.lower():
+                    # Check if there were any reviews
+                    reviews = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}/reviews")
+                    if not reviews or len(reviews) == 0:
+                        self_merged += 1
+
+            # Get PR size
+            additions = pr_detail.get('additions', 0)
+            deletions = pr_detail.get('deletions', 0)
+            if additions > 0 or deletions > 0:
+                total_size += additions + deletions
+                size_count += 1
+
+            # Count comments received
+            total_comments += pr_detail.get('comments', 0) + pr_detail.get('review_comments', 0)
+
+            # Check for test/doc changes in files
+            files = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}/files")
+            if files:
+                has_tests = False
+                has_docs = False
+                for f in files:
+                    filename = f.get('filename', '').lower()
+                    if 'test' in filename or '_test.' in filename or 'spec.' in filename:
+                        has_tests = True
+                    if 'readme' in filename or 'doc' in filename or filename.endswith('.md'):
+                        has_docs = True
+                if has_tests:
+                    tests_count += 1
+                if has_docs:
+                    docs_count += 1
+
+            # Check for reverts (title contains "Revert")
+            title = pr_detail.get('title', '').lower()
+            if title.startswith('revert'):
+                reverted += 1
+
+        # Calculate metrics
+        total_prs = len(pr_items)
+        if total_prs > 0:
+            m.pr_merge_rate = (merged_count / min(total_prs, 50)) * 100
+            m.avg_pr_comments_received = total_comments / min(total_prs, 50)
+            m.prs_with_tests = tests_count
+            m.prs_with_docs = docs_count
+            m.self_merged_prs = self_merged
+            m.reverted_prs = reverted
+
+        if size_count > 0:
+            m.avg_pr_size = int(total_size / size_count)
+
+        if merge_times:
+            m.avg_pr_time_to_merge_hours = sum(merge_times) / len(merge_times)
+
+    def _analyze_pr_reviewer_quality(self, username: str, m: UserMetrics):
+        """Analyze quality of PR reviews given by user."""
+        # Get PRs reviewed by user
+        reviewed_prs = self.client.get("search/issues", {
+            'q': f'reviewed-by:{username} type:pr',
+            'sort': 'created',
+            'order': 'desc',
+            'per_page': 100
+        })
+
+        if not reviewed_prs or 'items' not in reviewed_prs:
+            return
+
+        pr_items = reviewed_prs.get('items', [])
+        if not pr_items:
+            return
+
+        reviews_given = 0
+        reviews_with_comments = 0
+        total_review_comments = 0
+        turnaround_times = []
+        approvals = 0
+        changes_requested = 0
+
+        for pr in pr_items[:30]:  # Sample 30 PRs for review analysis
+            pr_url = pr.get('pull_request', {}).get('url', '')
+            if not pr_url:
+                continue
+
+            parts = pr_url.split('/')
+            if len(parts) < 5:
+                continue
+
+            owner, repo, _, pr_number = parts[-4], parts[-3], parts[-2], parts[-1]
+
+            # Get PR details for timing
+            pr_detail = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}")
+            pr_created = None
+            if pr_detail:
+                try:
+                    pr_created = datetime.fromisoformat(pr_detail['created_at'].replace('Z', '+00:00'))
+                except (KeyError, ValueError):
+                    pass
+
+            # Get reviews on this PR
+            reviews = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}/reviews")
+            if not reviews:
+                continue
+
+            # Find reviews by this user
+            for review in reviews:
+                if review.get('user', {}).get('login', '').lower() != username.lower():
+                    continue
+
+                reviews_given += 1
+                state = review.get('state', '')
+
+                if state == 'APPROVED':
+                    approvals += 1
+                elif state == 'CHANGES_REQUESTED':
+                    changes_requested += 1
+
+                # Check for comments in review
+                body = review.get('body', '') or ''
+                if len(body.strip()) > 10:  # Has meaningful comment
+                    reviews_with_comments += 1
+
+                # Calculate turnaround time
+                if pr_created:
+                    try:
+                        review_submitted = datetime.fromisoformat(
+                            review['submitted_at'].replace('Z', '+00:00'))
+                        turnaround = (review_submitted - pr_created).total_seconds() / 3600
+                        if turnaround > 0:  # Only positive values
+                            turnaround_times.append(turnaround)
+                    except (KeyError, ValueError):
+                        pass
+
+            # Get review comments for this PR by user
+            review_comments = self.client.get(
+                f"repos/{owner}/{repo}/pulls/{pr_number}/comments")
+            if review_comments:
+                user_comments = [c for c in review_comments
+                               if c.get('user', {}).get('login', '').lower() == username.lower()]
+                total_review_comments += len(user_comments)
+
+        # Calculate metrics
+        m.reviews_given = reviews_given
+        m.reviews_with_comments = reviews_with_comments
+        m.approvals_given = approvals
+        m.changes_requested = changes_requested
+
+        if reviews_given > 0:
+            m.avg_review_comments = total_review_comments / reviews_given
+
+            # Review depth score (0-100):
+            # - Higher % of reviews with substantive comments = better
+            # - Balance of approvals and change requests = better
+            # - Faster turnaround = better
+            comment_ratio = reviews_with_comments / reviews_given
+            feedback_ratio = changes_requested / reviews_given if reviews_given > 0 else 0
+
+            # Depth score: weighted combination
+            depth = (comment_ratio * 50) + (min(feedback_ratio, 0.5) * 40)  # Cap feedback at 50%
+            m.review_depth_score = min(100, depth + 10)  # Base 10 for participating
+
+        if turnaround_times:
+            m.avg_review_turnaround_hours = sum(turnaround_times) / len(turnaround_times)
+
     def _analyze_orgs(self, username: str, m: UserMetrics):
         orgs = self.client.get_paginated(f"users/{username}/orgs", max_pages=3)
         if orgs:
@@ -684,13 +926,32 @@ class UserScanner:
         consistency = min(100, m.public_repos * 2)          # 50 repos = 100
         s['experience'] = int((age_score + consistency) / 2)
 
-        # Overall Score (weighted average)
+        # PR Author Quality Score (0-100): Quality of authored PRs
+        # High merge rate, small PRs, includes tests, fast merge time, no self-merges/reverts
+        merge_rate_score = min(100, m.pr_merge_rate)  # 100% = 100
+        size_score = max(0, 100 - (m.avg_pr_size / 10))  # <100 lines = 90+, penalty for large PRs
+        test_score = min(100, m.prs_with_tests * 4)  # 25 PRs with tests = 100
+        time_score = max(0, 100 - (m.avg_pr_time_to_merge_hours / 2))  # <24h = 88+
+        penalty = (m.self_merged_prs * 5) + (m.reverted_prs * 10)  # Penalty for bad practices
+        s['pr_author'] = max(0, min(100, int((merge_rate_score + size_score + test_score + time_score) / 4 - penalty)))
+
+        # PR Reviewer Quality Score (0-100): Quality of reviews given
+        # Reviews with substance, timely, good balance of approvals/change requests
+        review_volume = min(100, m.reviews_given * 2)  # 50 reviews = 100
+        comment_score = min(100, m.avg_review_comments * 20)  # 5 comments/review = 100
+        depth_score = m.review_depth_score  # Already 0-100
+        turnaround_score = max(0, 100 - (m.avg_review_turnaround_hours / 2))  # <24h = 88+
+        s['pr_reviewer'] = int((review_volume + comment_score + depth_score + turnaround_score) / 4)
+
+        # Overall Score (weighted average) - now includes PR quality
         m.overall_score = int(
-            s['volume'] * 0.25 +
-            s['impact'] * 0.20 +
-            s['collaboration'] * 0.25 +
-            s['breadth'] * 0.15 +
-            s['experience'] * 0.15
+            s['volume'] * 0.20 +
+            s['impact'] * 0.15 +
+            s['collaboration'] * 0.15 +
+            s['breadth'] * 0.10 +
+            s['experience'] * 0.10 +
+            s['pr_author'] * 0.15 +
+            s['pr_reviewer'] * 0.15
         )
 
         # Rating
@@ -857,13 +1118,13 @@ def _score_bar(score: int, max_score: int = 100) -> str:
 
 
 def _user_text_report(reports: List[UserReport]) -> str:
-    lines = ["=" * 100, "DEVELOPER CONTRIBUTION REPORT", "=" * 100, ""]
+    lines = ["=" * 130, "DEVELOPER CONTRIBUTION REPORT", "=" * 130, ""]
 
     # Summary table
     lines.append("SUMMARY")
-    lines.append("-" * 100)
-    lines.append(f"{'Username':<20} | {'Rating':<12} | {'Score':>5} | {'Volume':>6} | {'Impact':>6} | {'Collab':>6} | {'Breadth':>7} | {'Exp':>5}")
-    lines.append("-" * 100)
+    lines.append("-" * 130)
+    lines.append(f"{'Username':<20} | {'Rating':<12} | {'Score':>5} | {'Volume':>6} | {'Impact':>6} | {'Collab':>6} | {'Breadth':>7} | {'Exp':>5} | {'PR Auth':>7} | {'PR Rev':>6}")
+    lines.append("-" * 130)
 
     for r in reports:
         m = r.metrics
@@ -871,10 +1132,11 @@ def _user_text_report(reports: List[UserReport]) -> str:
         lines.append(
             f"{m.username:<20} | {m.rating:<12} | {m.overall_score:>5} | "
             f"{s.get('volume', 0):>6} | {s.get('impact', 0):>6} | "
-            f"{s.get('collaboration', 0):>6} | {s.get('breadth', 0):>7} | {s.get('experience', 0):>5}"
+            f"{s.get('collaboration', 0):>6} | {s.get('breadth', 0):>7} | {s.get('experience', 0):>5} | "
+            f"{s.get('pr_author', 0):>7} | {s.get('pr_reviewer', 0):>6}"
         )
 
-    lines.append("-" * 100)
+    lines.append("-" * 130)
     lines.append("")
 
     # Detailed reports
@@ -904,6 +1166,8 @@ def _user_text_report(reports: List[UserReport]) -> str:
         lines.append(f"  Collaboration: {_score_bar(s.get('collaboration', 0))} {s.get('collaboration', 0):>3}/100")
         lines.append(f"  Breadth:       {_score_bar(s.get('breadth', 0))} {s.get('breadth', 0):>3}/100")
         lines.append(f"  Experience:    {_score_bar(s.get('experience', 0))} {s.get('experience', 0):>3}/100")
+        lines.append(f"  PR Author:     {_score_bar(s.get('pr_author', 0))} {s.get('pr_author', 0):>3}/100")
+        lines.append(f"  PR Reviewer:   {_score_bar(s.get('pr_reviewer', 0))} {s.get('pr_reviewer', 0):>3}/100")
         lines.append("")
 
         # Profile
@@ -928,6 +1192,31 @@ def _user_text_report(reports: List[UserReport]) -> str:
         lines.append(f"  Issues opened:      {m.total_issues_opened:,}")
         lines.append(f"  Issues closed:      {m.total_issues_closed:,}")
         lines.append(f"  Repos contributed:  {m.repos_contributed_to}")
+        lines.append("")
+
+        # PR Author Quality
+        lines.append("PR AUTHOR QUALITY")
+        lines.append("-" * 40)
+        lines.append(f"  Merge rate:         {m.pr_merge_rate:.0f}%")
+        lines.append(f"  Avg PR size:        {m.avg_pr_size:,} lines")
+        lines.append(f"  Avg time to merge:  {m.avg_pr_time_to_merge_hours:.1f} hours")
+        lines.append(f"  Avg comments recv:  {m.avg_pr_comments_received:.1f}")
+        lines.append(f"  PRs with tests:     {m.prs_with_tests}")
+        lines.append(f"  PRs with docs:      {m.prs_with_docs}")
+        lines.append(f"  Self-merged PRs:    {m.self_merged_prs}" + (" ⚠️" if m.self_merged_prs > 5 else ""))
+        lines.append(f"  Reverted PRs:       {m.reverted_prs}" + (" ⚠️" if m.reverted_prs > 2 else ""))
+        lines.append("")
+
+        # PR Reviewer Quality
+        lines.append("PR REVIEWER QUALITY")
+        lines.append("-" * 40)
+        lines.append(f"  Reviews given:      {m.reviews_given}")
+        lines.append(f"  With comments:      {m.reviews_with_comments}")
+        lines.append(f"  Avg comments/review:{m.avg_review_comments:.1f}")
+        lines.append(f"  Avg turnaround:     {m.avg_review_turnaround_hours:.1f} hours")
+        lines.append(f"  Approvals:          {m.approvals_given}")
+        lines.append(f"  Changes requested:  {m.changes_requested}")
+        lines.append(f"  Review depth score: {m.review_depth_score:.0f}/100")
         lines.append("")
 
         # Influence
@@ -985,11 +1274,13 @@ def _user_text_report(reports: List[UserReport]) -> str:
         "SCORING METHODOLOGY",
         "=" * 80,
         "",
-        "Volume (25%):       Commits + merged PRs - measures raw output",
-        "Impact (20%):       Stars + forks + followers - measures influence",
-        "Collaboration (25%): PRs + reviews + issues - measures teamwork",
-        "Breadth (15%):      Repos + languages + orgs - measures diversity",
-        "Experience (15%):   Account age + repo count - measures tenure",
+        "Volume (20%):       Commits + merged PRs - measures raw output",
+        "Impact (15%):       Stars + forks + followers - measures influence",
+        "Collaboration (15%): PRs + reviews + issues - measures teamwork",
+        "Breadth (10%):      Repos + languages + orgs - measures diversity",
+        "Experience (10%):   Account age + repo count - measures tenure",
+        "PR Author (15%):    Merge rate, PR size, tests, time-to-merge - measures code quality",
+        "PR Reviewer (15%):  Review depth, comments, turnaround - measures review quality",
         "",
         "Rating Scale:",
         "  Expert:     80-100  |  Senior:    60-79",
@@ -1007,8 +1298,8 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
     # Summary table
     lines.append("## Summary")
     lines.append("")
-    lines.append("| Username | Rating | Score | Volume | Impact | Collab | Breadth | Exp |")
-    lines.append("|----------|--------|-------|--------|--------|--------|---------|-----|")
+    lines.append("| Username | Rating | Score | Volume | Impact | Collab | Breadth | Exp | PR Auth | PR Rev |")
+    lines.append("|----------|--------|-------|--------|--------|--------|---------|-----|---------|--------|")
 
     for r in reports:
         m = r.metrics
@@ -1017,7 +1308,7 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         lines.append(
             f"| [{m.username}]({m.profile_url}) | {rating_emoji} {m.rating} | **{m.overall_score}** | "
             f"{s.get('volume', 0)} | {s.get('impact', 0)} | {s.get('collaboration', 0)} | "
-            f"{s.get('breadth', 0)} | {s.get('experience', 0)} |"
+            f"{s.get('breadth', 0)} | {s.get('experience', 0)} | {s.get('pr_author', 0)} | {s.get('pr_reviewer', 0)} |"
         )
 
     lines.append("")
@@ -1046,6 +1337,8 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         lines.append(f"| Collaboration | {s.get('collaboration', 0)}/100 |")
         lines.append(f"| Breadth | {s.get('breadth', 0)}/100 |")
         lines.append(f"| Experience | {s.get('experience', 0)}/100 |")
+        lines.append(f"| **PR Author** | **{s.get('pr_author', 0)}/100** |")
+        lines.append(f"| **PR Reviewer** | **{s.get('pr_reviewer', 0)}/100** |")
         lines.append("")
 
         # Contributions
@@ -1059,6 +1352,34 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         lines.append(f"| PR Reviews | {m.total_pr_reviews:,} |")
         lines.append(f"| Issues | {m.total_issues_opened:,} |")
         lines.append(f"| Repos | {m.repos_contributed_to} |")
+        lines.append("")
+
+        # PR Author Quality
+        lines.append("### PR Author Quality")
+        lines.append("")
+        lines.append("| Metric | Value |")
+        lines.append("|--------|-------|")
+        lines.append(f"| Merge Rate | {m.pr_merge_rate:.0f}% |")
+        lines.append(f"| Avg PR Size | {m.avg_pr_size:,} lines |")
+        lines.append(f"| Avg Time to Merge | {m.avg_pr_time_to_merge_hours:.1f} hours |")
+        lines.append(f"| PRs with Tests | {m.prs_with_tests} |")
+        lines.append(f"| PRs with Docs | {m.prs_with_docs} |")
+        lines.append(f"| Self-Merged | {m.self_merged_prs} |")
+        lines.append(f"| Reverted | {m.reverted_prs} |")
+        lines.append("")
+
+        # PR Reviewer Quality
+        lines.append("### PR Reviewer Quality")
+        lines.append("")
+        lines.append("| Metric | Value |")
+        lines.append("|--------|-------|")
+        lines.append(f"| Reviews Given | {m.reviews_given} |")
+        lines.append(f"| With Comments | {m.reviews_with_comments} |")
+        lines.append(f"| Avg Comments/Review | {m.avg_review_comments:.1f} |")
+        lines.append(f"| Avg Turnaround | {m.avg_review_turnaround_hours:.1f} hours |")
+        lines.append(f"| Approvals | {m.approvals_given} |")
+        lines.append(f"| Changes Requested | {m.changes_requested} |")
+        lines.append(f"| Depth Score | {m.review_depth_score:.0f}/100 |")
         lines.append("")
 
         # Influence
