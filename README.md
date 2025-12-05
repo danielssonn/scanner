@@ -1,28 +1,16 @@
 # Engineering Maturity Scanner
 
-Analyzes GitHub repositories for engineering maturity signals based on codebase patterns, not self-reported metrics.
+Analyzes GitHub repositories and developers based on observable signals, not self-reported metrics.
 
 ## Philosophy
 
 **Code doesn't lie. Code doesn't spin. Code is current state.**
 
-This scanner derives maturity levels directly from observable repository signals:
-- Commit patterns (frequency, size, distribution)
-- Branch health (age, staleness)
-- Contributor distribution (bus factor)
-- PR velocity (time to merge, review patterns)
-- Pipeline maturity (CI/CD, tests, security scanning)
-- Documentation quality
-- Security posture
+Two scanning modes:
+1. **Repository Scanner** - Maturity levels for codebases (L1-L3)
+2. **Developer Scanner** - Contribution ratings for users (Beginner to Expert)
 
-## Maturity Levels
-
-| Level | Score | Description |
-|-------|-------|-------------|
-| **L3** | 80%+ (64+) | Autonomous - World-class engineering practices |
-| **L2** | 55-79% (44-63) | Trusted - Solid practices, room for improvement |
-| **L1** | 30-54% (24-43) | Developing - Building capability |
-| **Below L1** | <30% (<24) | Needs immediate attention |
+---
 
 ## Installation
 
@@ -30,218 +18,256 @@ This scanner derives maturity levels directly from observable repository signals
 pip install requests
 ```
 
-## Usage
-
-### Scan specific repositories
-
-```bash
-python scanner.py --repos owner/repo1,owner/repo2 --token YOUR_GITHUB_TOKEN
-```
-
-### Scan from a file
-
-```bash
-# repos.txt (one repo per line)
-# owner/repo1
-# owner/repo2
-
-python scanner.py --repos-file repos.txt --token YOUR_GITHUB_TOKEN
-```
-
-### Scan entire organization
-
-```bash
-python scanner.py --org YOUR_ORG --token YOUR_GITHUB_TOKEN
-```
-
-### Output formats
-
-```bash
-# Text (default) - includes detailed score breakdown
-python scanner.py --repos owner/repo --token TOKEN
-
-# Markdown
-python scanner.py --repos owner/repo --token TOKEN --output markdown
-
-# JSON
-python scanner.py --repos owner/repo --token TOKEN --output json
-
-# Write to file
-python scanner.py --repos owner/repo --token TOKEN --output markdown --output-file report.md
-```
-
-### Detailed reports
-
-```bash
-# Includes key metrics, issues, warnings, and recommendations per repo
-python scanner.py --repos owner/repo --token TOKEN --detailed
-```
-
 ## Environment Variable
-
-Set `GITHUB_TOKEN` environment variable to avoid passing token each time:
 
 ```bash
 export GITHUB_TOKEN=your_token_here
-python scanner.py --repos owner/repo
 ```
 
-## Scoring Categories
+---
 
-Each category scores 0-10 points, for a maximum of 80 points total.
+# Repository Scanning
 
-### Commit Patterns (10 points)
-- Commits in last 30 days
-- Average commit size (smaller is better)
+Analyzes repositories for engineering maturity signals.
 
-| Level | Commits/Month | Avg Size |
-|-------|---------------|----------|
-| L3 | 60+ | <100 lines |
-| L2 | 30+ | <200 lines |
-| L1 | 15+ | <500 lines |
+## Usage
 
-### Branch Health (10 points)
-- Average branch age (fresher is better)
+```bash
+# Scan specific repos
+python scanner.py --repos owner/repo1,owner/repo2 --token TOKEN
 
-| Level | Avg Branch Age |
-|-------|----------------|
-| L3 | <1 day |
-| L2 | <5 days |
-| L1 | <14 days |
+# Scan from file
+python scanner.py --repos-file repos.txt --token TOKEN
 
-### Contributor Health (10 points)
-- Active contributors in last 90 days
-- Top contributor percentage (lower concentration is better)
-- Bus factor calculation
+# Scan entire org
+python scanner.py --org YOUR_ORG --token TOKEN
 
-| Level | Contributors | Top Contributor % |
-|-------|--------------|-------------------|
-| L3 | 4+ | <35% |
-| L2 | 3+ | <50% |
-| L1 | 2+ | <80% |
+# Output formats: text (default), markdown, json
+python scanner.py --repos owner/repo --token TOKEN --output markdown
 
-### PR Health (10 points)
-- Average time to merge
-- Stale PR count (open >14 days)
+# Detailed report with metrics and recommendations
+python scanner.py --repos owner/repo --token TOKEN --detailed
+```
 
-| Level | Avg Merge Time |
-|-------|----------------|
-| L3 | <4 hours |
-| L2 | <2 days |
-| L1 | <7 days |
+## Maturity Levels
 
-### Documentation (10 points)
-| File | Points |
-|------|--------|
-| README | 3 |
-| CODEOWNERS | 3 |
-| LICENSE | 2 |
-| CONTRIBUTING | 2 |
+| Level | Score | Description |
+|-------|-------|-------------|
+| **L3** | 80%+ (64+) | Autonomous - World-class practices |
+| **L2** | 55-79% (44-63) | Trusted - Solid practices |
+| **L1** | 30-54% (24-43) | Developing - Building capability |
+| **Below L1** | <30% (<24) | Needs attention |
 
-### Pipeline Maturity (10 points)
-| Feature | Points |
-|---------|--------|
-| CI/CD config | 3 |
-| Tests in CI | 3 |
-| Security scanning | 2 |
-| Linting | 2 |
+## Scoring Categories (0-10 each, max 80)
 
-### Security Posture (10 points)
-| Feature | Points |
-|---------|--------|
-| Branch protection | 5 |
-| Dependabot | 3 |
-| SECURITY.md | 2 |
-
-### Dependencies (10 points)
-| Feature | Points |
-|---------|--------|
-| Dependabot enabled | 10 |
+| Category | What's Measured |
+|----------|-----------------|
+| **Commits** | Frequency (60+/month = L3), size (<100 lines = L3) |
+| **Branches** | Avg age (<1 day = L3, <5 days = L2, <14 days = L1) |
+| **Contributors** | Count (4+ = L3), concentration (<35% top = L3) |
+| **PRs** | Merge time (<4h = L3), stale count |
+| **Docs** | README (3), CODEOWNERS (3), LICENSE (2), CONTRIBUTING (2) |
+| **Pipeline** | CI (3), tests (3), security scan (2), linting (2) |
+| **Security** | Branch protection (5), Dependabot (3), SECURITY.md (2) |
+| **Dependencies** | Dependabot enabled (10) |
 
 ## Sample Output
 
 ```
-========================================================================================================================
-ENGINEERING MATURITY SCAN RESULTS
-========================================================================================================================
-
-SUMMARY
-----------------------------------------
-  L3: 1 (25%)
-  L2: 1 (25%)
-  L1: 1 (25%)
-  Below L1: 1 (25%)
-
 DETAILED SCORES
 ------------------------------------------------------------------------------------------------------------------------
 Repository                               | Commits | Branch | Contrib |  PRs | Docs | Pipeline | Deps | Security | TOTAL | Level
 ------------------------------------------------------------------------------------------------------------------------
 org/service-a                            |      10 |      9 |      10 |    9 |    8 |       10 |   10 |       10 |    76 | L3
 org/service-b                            |       7 |      6 |       7 |    6 |    7 |        7 |    5 |        6 |    51 | L2
-org/service-c                            |       4 |      4 |       3 |    4 |    4 |        4 |    5 |        3 |    31 | L1
-org/service-d                            |       1 |      2 |       1 |    2 |    1 |        2 |    0 |        0 |     9 | Below L1
-------------------------------------------------------------------------------------------------------------------------
-Max score per category: 10. Total max: 80.
 ```
+
+---
+
+# Developer Scanning
+
+Analyzes GitHub users and rates their contributions.
+
+## Usage
+
+```bash
+# Scan specific users
+python scanner.py --users user1,user2,user3 --token TOKEN
+
+# Scan from file
+python scanner.py --users-file users.txt --token TOKEN
+
+# Output formats
+python scanner.py --users octocat --token TOKEN --output markdown
+python scanner.py --users octocat --token TOKEN --output json
+```
+
+## Developer Ratings
+
+| Rating | Score | Description |
+|--------|-------|-------------|
+| 🏆 **Expert** | 80-100 | Exceptional contributor |
+| ⭐ **Senior** | 60-79 | Strong contributor |
+| 📈 **Mid-Level** | 40-59 | Solid contributor |
+| 🌱 **Junior** | 20-39 | Growing contributor |
+| 🌱 **Beginner** | 0-19 | New contributor |
+
+## Scoring Categories (weighted average)
+
+| Category | Weight | What's Measured | 100 Score = |
+|----------|--------|-----------------|-------------|
+| **Volume** | 20% | Commits + merged PRs | 500 commits or 50 merged PRs |
+| **Impact** | 15% | Stars + forks + followers | 1000 stars, 500 forks, 500 followers |
+| **Collaboration** | 15% | PRs + reviews + issues | 50 PRs, 50 reviews, 100 issues |
+| **Breadth** | 10% | Repos + languages + orgs | 20 repos, 7 languages, 5 orgs |
+| **Experience** | 10% | Account age + repo count | 5 years, 50 repos |
+| **PR Author** | 15% | Quality of PRs authored | High merge rate, small PRs, tests included |
+| **PR Reviewer** | 15% | Quality of reviews given | Substantive comments, timely turnaround |
+
+## PR Quality Metrics
+
+### PR Author Quality
+Measures how well a developer writes PRs:
+
+| Metric | Description | Good Practice |
+|--------|-------------|---------------|
+| Merge Rate | % of PRs that get merged | >80% |
+| Avg PR Size | Lines changed per PR | <200 lines |
+| Time to Merge | Hours from open to merge | <24 hours |
+| PRs with Tests | PRs that include test files | Higher is better |
+| PRs with Docs | PRs that include documentation | Higher is better |
+| Self-Merged | PRs merged without review | Lower is better (penalty) |
+| Reverted | PRs that were reverted | 0 is ideal (penalty) |
+
+### PR Reviewer Quality
+Measures how well a developer reviews others' code:
+
+| Metric | Description | Good Practice |
+|--------|-------------|---------------|
+| Reviews Given | Total reviews performed | Active participation |
+| With Comments | Reviews with substantive feedback | Higher ratio is better |
+| Avg Comments | Comments per review | Thorough reviews |
+| Turnaround | Time to first review | <24 hours |
+| Approvals | Approve decisions | Balanced with changes |
+| Changes Requested | Requests for changes | Shows thoroughness |
+| Depth Score | Composite quality score (0-100) | Higher is better |
+
+## Metrics Collected
+
+- **Contributions**: Total commits, PRs opened/merged, PR reviews, issues opened/closed
+- **Influence**: Followers, stars received, forks received
+- **Scope**: Repos contributed to, languages used, organizations
+- **PR Author Quality**: Merge rate, PR size, time-to-merge, tests, docs, self-merges, reverts
+- **PR Reviewer Quality**: Review count, comments, turnaround, approvals, depth score
+- **Per-repo breakdown**: Commits and PRs by repository
+
+## Sample Output
+
+```
+SUMMARY
+----------------------------------------------------------------------------------------------------------------------------------
+Username             | Rating       | Score | Volume | Impact | Collab | Breadth |   Exp | PR Auth | PR Rev
+----------------------------------------------------------------------------------------------------------------------------------
+torvalds             | Expert       |    85 |    100 |     85 |     78 |      95 |   100 |      72 |     68
+octocat              | Senior       |    62 |     45 |     72 |     68 |      58 |    82 |      65 |     58
+----------------------------------------------------------------------------------------------------------------------------------
+
+================================================================================
+DEVELOPER: torvalds
+================================================================================
+
+  RATING: 🏆 Expert  (Score: 85/100)
+
+SCORES
+----------------------------------------
+  Volume:        ██████████ 100/100
+  Impact:        ████████░░  85/100
+  Collaboration: ███████░░░  78/100
+  Breadth:       █████████░  95/100
+  Experience:    ██████████ 100/100
+  PR Author:     ███████░░░  72/100
+  PR Reviewer:   ██████░░░░  68/100
+
+CONTRIBUTION TOTALS
+----------------------------------------
+  Total commits:      58,392
+  PRs opened:         156
+  PRs merged:         142
+  PR merge rate:      91%
+  PR reviews:         2,847
+
+PR AUTHOR QUALITY
+----------------------------------------
+  Merge rate:         91%
+  Avg PR size:        245 lines
+  Avg time to merge:  18.5 hours
+  PRs with tests:     12
+  PRs with docs:      8
+  Self-merged PRs:    3
+  Reverted PRs:       1
+
+PR REVIEWER QUALITY
+----------------------------------------
+  Reviews given:      156
+  With comments:      89
+  Avg comments/review:2.4
+  Avg turnaround:     12.3 hours
+  Approvals:          98
+  Changes requested:  42
+  Review depth score: 68/100
+```
+
+---
+
+# Combined Scanning
+
+Scan both repos and users in one command:
+
+```bash
+python scanner.py --org myorg --users user1,user2 --token TOKEN --output markdown
+```
+
+---
 
 ## GitHub API Usage
 
-The scanner makes approximately **25-40 API calls per repository**:
-
-| Analysis | Calls |
-|----------|-------|
-| Repo info | 1 |
-| Commits (90 days) | 1-10 pages |
-| Commit details | up to 10 |
-| Branches | 1-3 pages |
-| Branch details | up to 10 |
-| Contributors | 1-3 pages |
-| PRs | 1-3 pages |
-| Contents checks | 5-10 |
-| Security/protection | 3-4 |
+**Repository scan**: ~25-40 API calls per repo
+**User scan**: ~50-150 API calls per user (includes PR quality analysis)
 
 **Rate limits:**
 - Authenticated: 5,000 requests/hour
 - Unauthenticated: 60 requests/hour
 
-## Integration
+> Note: PR quality analysis fetches detailed information for up to 50 authored PRs and 30 reviewed PRs per user.
 
-### CI/CD Integration
+---
 
-Add to your CI pipeline to track maturity over time:
+## CI/CD Integration
 
 ```yaml
-# GitHub Actions example
+# GitHub Actions
 - name: Run Maturity Scan
   run: |
     python scanner.py --repos ${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} --output json > maturity.json
+
+- name: Scan Contributors
+  run: |
+    python scanner.py --users ${{ github.actor }} --token ${{ secrets.GITHUB_TOKEN }} --output json > contributor.json
 ```
 
-### Scheduled Scanning
-
-Run weekly/daily to track trends:
-
-```bash
-# cron: 0 0 * * 0 (weekly on Sunday)
-python scanner.py --org your-org --token $TOKEN --output json --output-file reports/$(date +%Y-%m-%d).json
-```
-
-## What This Scanner Does NOT Do
-
-- Access private code content (only metadata)
-- Run tests or static analysis
-- Check for specific vulnerabilities
-- Measure code coverage (requires CI integration)
+---
 
 ## Architecture
 
-The scanner is organized into:
-
-- **`GitHubClient`** - Simple API client with `get()` and `get_paginated()` methods
-- **`MaturityScanner`** - Main scanner with `_analyze_*` methods for each category
-- **`RepoMetrics`** - Single dataclass holding all collected metrics
-- **`RepoReport`** - Report with scores, findings, and recommendations
-- **Report generators** - Functions for text, markdown, and JSON output
+```
+scanner.py
+├── GitHubClient          - API client (get, get_paginated)
+├── MaturityScanner       - Repository analysis
+│   └── RepoMetrics/RepoReport
+├── UserScanner           - Developer analysis
+│   └── UserMetrics/UserReport
+└── Report Generators     - text, markdown, json output
+```
 
 ## License
 
