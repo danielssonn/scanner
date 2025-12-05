@@ -134,6 +134,7 @@ class UserMetrics:
     repos_contributed_to: int = 0
 
     # PR Author Quality metrics
+    prs_analyzed: int = 0                 # PRs successfully analyzed for quality
     pr_merge_rate: float = 0.0           # % of PRs that got merged
     avg_pr_size: int = 0                  # avg lines changed per PR
     avg_pr_comments_received: float = 0.0 # avg comments received on PRs
@@ -695,11 +696,18 @@ class UserScanner:
         reverted = 0
         total_size = 0
         size_count = 0
+        prs_analyzed = 0
 
         for pr in pr_items[:50]:  # Sample 50 PRs for detailed analysis
+            # Get PR URL - search/issues returns pull_request.url for PRs
             pr_url = pr.get('pull_request', {}).get('url', '')
             if not pr_url:
-                continue
+                # Fallback: construct URL from html_url
+                html_url = pr.get('html_url', '')
+                if '/pull/' in html_url:
+                    pr_url = html_url.replace('github.com', 'api.github.com/repos').replace('/pull/', '/pulls/')
+                else:
+                    continue
 
             # Extract owner/repo/number from URL
             parts = pr_url.split('/')
@@ -712,6 +720,8 @@ class UserScanner:
             pr_detail = self.client.get(f"repos/{owner}/{repo}/pulls/{pr_number}")
             if not pr_detail:
                 continue
+
+            prs_analyzed += 1
 
             # Check if merged
             if pr_detail.get('merged'):
@@ -766,10 +776,10 @@ class UserScanner:
                 reverted += 1
 
         # Calculate metrics
-        total_prs = len(pr_items)
-        if total_prs > 0:
-            m.pr_merge_rate = (merged_count / min(total_prs, 50)) * 100
-            m.avg_pr_comments_received = total_comments / min(total_prs, 50)
+        m.prs_analyzed = prs_analyzed
+        if prs_analyzed > 0:
+            m.pr_merge_rate = (merged_count / prs_analyzed) * 100
+            m.avg_pr_comments_received = total_comments / prs_analyzed
             m.prs_with_tests = tests_count
             m.prs_with_docs = docs_count
             m.self_merged_prs = self_merged
@@ -903,11 +913,11 @@ class UserScanner:
         pr_score = min(100, m.total_prs_merged * 2)    # 50 merged PRs = 100
         s['volume'] = int((commit_score + pr_score) / 2)
 
-        # Impact Score (0-100): Stars, forks, influence
-        star_score = min(100, m.total_stars_received / 10)  # 1000 stars = 100
-        fork_score = min(100, m.total_forks_received / 5)   # 500 forks = 100
-        follower_score = min(100, m.followers / 5)          # 500 followers = 100
-        s['impact'] = int((star_score + fork_score + follower_score) / 3)
+        # # Impact Score (0-100): Stars, forks, influence
+        # star_score = min(100, m.total_stars_received / 10)  # 1000 stars = 100
+        # fork_score = min(100, m.total_forks_received / 5)   # 500 forks = 100
+        # follower_score = min(100, m.followers / 5)          # 500 followers = 100
+        # s['impact'] = int((star_score + fork_score + follower_score) / 3)
 
         # Collaboration Score (0-100): PRs, reviews, issues
         pr_collab = min(100, m.total_prs_opened * 2)        # 50 PRs = 100
@@ -915,25 +925,27 @@ class UserScanner:
         issue_score = min(100, m.total_issues_opened)       # 100 issues = 100
         s['collaboration'] = int((pr_collab + review_score + issue_score) / 3)
 
-        # Breadth Score (0-100): Diversity of work
-        repo_score = min(100, m.repos_contributed_to * 5)   # 20 repos = 100
-        lang_score = min(100, len(m.languages) * 15)        # 7 languages = 100
-        org_score = min(100, len(m.orgs) * 20)              # 5 orgs = 100
-        s['breadth'] = int((repo_score + lang_score + org_score) / 3)
+        # # Breadth Score (0-100): Diversity of work
+        # repo_score = min(100, m.repos_contributed_to * 5)   # 20 repos = 100
+        # lang_score = min(100, len(m.languages) * 15)        # 7 languages = 100
+        # org_score = min(100, len(m.orgs) * 20)              # 5 orgs = 100
+        # s['breadth'] = int((repo_score + lang_score + org_score) / 3)
 
-        # Experience Score (0-100): Account age and consistency
-        age_score = min(100, m.account_age_days / 18)       # 5 years = 100
-        consistency = min(100, m.public_repos * 2)          # 50 repos = 100
-        s['experience'] = int((age_score + consistency) / 2)
+        # # Experience Score (0-100): Account age and consistency
+        # age_score = min(100, m.account_age_days / 18)       # 5 years = 100
+        # consistency = min(100, m.public_repos * 2)          # 50 repos = 100
+        # s['experience'] = int((age_score + consistency) / 2)
 
         # PR Author Quality Score (0-100): Quality of authored PRs
-        # High merge rate, small PRs, includes tests, fast merge time, no self-merges/reverts
-        merge_rate_score = min(100, m.pr_merge_rate)  # 100% = 100
-        size_score = max(0, 100 - (m.avg_pr_size / 10))  # <100 lines = 90+, penalty for large PRs
-        test_score = min(100, m.prs_with_tests * 4)  # 25 PRs with tests = 100
-        time_score = max(0, 100 - (m.avg_pr_time_to_merge_hours / 2))  # <24h = 88+
-        penalty = (m.self_merged_prs * 5) + (m.reverted_prs * 10)  # Penalty for bad practices
-        s['pr_author'] = max(0, min(100, int((merge_rate_score + size_score + test_score + time_score) / 4 - penalty)))
+        # High merge rate, small PRs, includes tests, fast merge time
+        if m.prs_analyzed > 0:  # Has PR data
+            merge_rate_score = min(100, m.pr_merge_rate)  # 100% = 100
+            size_score = max(0, 100 - (m.avg_pr_size / 10)) if m.avg_pr_size > 0 else 50  # <100 lines = 90+
+            test_score = min(100, m.prs_with_tests * 4)  # 25 PRs with tests = 100
+            time_score = max(0, 100 - (m.avg_pr_time_to_merge_hours / 2)) if m.avg_pr_time_to_merge_hours > 0 else 50
+            s['pr_author'] = max(0, min(100, int((merge_rate_score + size_score + test_score + time_score) / 4)))
+        else:
+            s['pr_author'] = 0  # No PR data available
 
         # PR Reviewer Quality Score (0-100): Quality of reviews given
         # Reviews with substance, timely, good balance of approvals/change requests
@@ -943,15 +955,12 @@ class UserScanner:
         turnaround_score = max(0, 100 - (m.avg_review_turnaround_hours / 2))  # <24h = 88+
         s['pr_reviewer'] = int((review_volume + comment_score + depth_score + turnaround_score) / 4)
 
-        # Overall Score (weighted average) - now includes PR quality
+        # Overall Score (weighted average) - Volume, Collaboration, PR Author, PR Reviewer
         m.overall_score = int(
-            s['volume'] * 0.20 +
-            s['impact'] * 0.15 +
-            s['collaboration'] * 0.15 +
-            s['breadth'] * 0.10 +
-            s['experience'] * 0.10 +
-            s['pr_author'] * 0.15 +
-            s['pr_reviewer'] * 0.15
+            s['volume'] * 0.25 +
+            s['collaboration'] * 0.25 +
+            s['pr_author'] * 0.25 +
+            s['pr_reviewer'] * 0.25
         )
 
         # Rating
@@ -1118,25 +1127,24 @@ def _score_bar(score: int, max_score: int = 100) -> str:
 
 
 def _user_text_report(reports: List[UserReport]) -> str:
-    lines = ["=" * 130, "DEVELOPER CONTRIBUTION REPORT", "=" * 130, ""]
+    lines = ["=" * 100, "DEVELOPER CONTRIBUTION REPORT", "=" * 100, ""]
 
     # Summary table
     lines.append("SUMMARY")
-    lines.append("-" * 130)
-    lines.append(f"{'Username':<20} | {'Rating':<12} | {'Score':>5} | {'Volume':>6} | {'Impact':>6} | {'Collab':>6} | {'Breadth':>7} | {'Exp':>5} | {'PR Auth':>7} | {'PR Rev':>6}")
-    lines.append("-" * 130)
+    lines.append("-" * 100)
+    lines.append(f"{'Username':<20} | {'Rating':<12} | {'Score':>5} | {'Volume':>6} | {'Collab':>6} | {'PR Auth':>7} | {'PR Rev':>6}")
+    lines.append("-" * 100)
 
     for r in reports:
         m = r.metrics
         s = m.scores
         lines.append(
             f"{m.username:<20} | {m.rating:<12} | {m.overall_score:>5} | "
-            f"{s.get('volume', 0):>6} | {s.get('impact', 0):>6} | "
-            f"{s.get('collaboration', 0):>6} | {s.get('breadth', 0):>7} | {s.get('experience', 0):>5} | "
+            f"{s.get('volume', 0):>6} | {s.get('collaboration', 0):>6} | "
             f"{s.get('pr_author', 0):>7} | {s.get('pr_reviewer', 0):>6}"
         )
 
-    lines.append("-" * 130)
+    lines.append("-" * 100)
     lines.append("")
 
     # Detailed reports
@@ -1162,10 +1170,7 @@ def _user_text_report(reports: List[UserReport]) -> str:
         lines.append("SCORES")
         lines.append("-" * 40)
         lines.append(f"  Volume:        {_score_bar(s.get('volume', 0))} {s.get('volume', 0):>3}/100")
-        lines.append(f"  Impact:        {_score_bar(s.get('impact', 0))} {s.get('impact', 0):>3}/100")
         lines.append(f"  Collaboration: {_score_bar(s.get('collaboration', 0))} {s.get('collaboration', 0):>3}/100")
-        lines.append(f"  Breadth:       {_score_bar(s.get('breadth', 0))} {s.get('breadth', 0):>3}/100")
-        lines.append(f"  Experience:    {_score_bar(s.get('experience', 0))} {s.get('experience', 0):>3}/100")
         lines.append(f"  PR Author:     {_score_bar(s.get('pr_author', 0))} {s.get('pr_author', 0):>3}/100")
         lines.append(f"  PR Reviewer:   {_score_bar(s.get('pr_reviewer', 0))} {s.get('pr_reviewer', 0):>3}/100")
         lines.append("")
@@ -1197,6 +1202,7 @@ def _user_text_report(reports: List[UserReport]) -> str:
         # PR Author Quality
         lines.append("PR AUTHOR QUALITY")
         lines.append("-" * 40)
+        lines.append(f"  PRs analyzed:       {m.prs_analyzed}")
         lines.append(f"  Merge rate:         {m.pr_merge_rate:.0f}%")
         lines.append(f"  Avg PR size:        {m.avg_pr_size:,} lines")
         lines.append(f"  Avg time to merge:  {m.avg_pr_time_to_merge_hours:.1f} hours")
@@ -1274,13 +1280,10 @@ def _user_text_report(reports: List[UserReport]) -> str:
         "SCORING METHODOLOGY",
         "=" * 80,
         "",
-        "Volume (20%):       Commits + merged PRs - measures raw output",
-        "Impact (15%):       Stars + forks + followers - measures influence",
-        "Collaboration (15%): PRs + reviews + issues - measures teamwork",
-        "Breadth (10%):      Repos + languages + orgs - measures diversity",
-        "Experience (10%):   Account age + repo count - measures tenure",
-        "PR Author (15%):    Merge rate, PR size, tests, time-to-merge - measures code quality",
-        "PR Reviewer (15%):  Review depth, comments, turnaround - measures review quality",
+        "Volume (25%):       Commits + merged PRs - measures raw output",
+        "Collaboration (25%): PRs + reviews + issues - measures teamwork",
+        "PR Author (25%):    Merge rate, PR size, tests, time-to-merge - measures code quality",
+        "PR Reviewer (25%):  Review depth, comments, turnaround - measures review quality",
         "",
         "Rating Scale:",
         "  Expert:     80-100  |  Senior:    60-79",
@@ -1298,8 +1301,8 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
     # Summary table
     lines.append("## Summary")
     lines.append("")
-    lines.append("| Username | Rating | Score | Volume | Impact | Collab | Breadth | Exp | PR Auth | PR Rev |")
-    lines.append("|----------|--------|-------|--------|--------|--------|---------|-----|---------|--------|")
+    lines.append("| Username | Rating | Score | Volume | Collab | PR Auth | PR Rev |")
+    lines.append("|----------|--------|-------|--------|--------|---------|--------|")
 
     for r in reports:
         m = r.metrics
@@ -1307,8 +1310,7 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         rating_emoji = {"Expert": "🏆", "Senior": "⭐", "Mid-Level": "📈", "Junior": "🌱", "Beginner": "🌱"}.get(m.rating, "")
         lines.append(
             f"| [{m.username}]({m.profile_url}) | {rating_emoji} {m.rating} | **{m.overall_score}** | "
-            f"{s.get('volume', 0)} | {s.get('impact', 0)} | {s.get('collaboration', 0)} | "
-            f"{s.get('breadth', 0)} | {s.get('experience', 0)} | {s.get('pr_author', 0)} | {s.get('pr_reviewer', 0)} |"
+            f"{s.get('volume', 0)} | {s.get('collaboration', 0)} | {s.get('pr_author', 0)} | {s.get('pr_reviewer', 0)} |"
         )
 
     lines.append("")
@@ -1333,10 +1335,7 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         lines.append("| Category | Score |")
         lines.append("|----------|-------|")
         lines.append(f"| Volume | {s.get('volume', 0)}/100 |")
-        lines.append(f"| Impact | {s.get('impact', 0)}/100 |")
         lines.append(f"| Collaboration | {s.get('collaboration', 0)}/100 |")
-        lines.append(f"| Breadth | {s.get('breadth', 0)}/100 |")
-        lines.append(f"| Experience | {s.get('experience', 0)}/100 |")
         lines.append(f"| **PR Author** | **{s.get('pr_author', 0)}/100** |")
         lines.append(f"| **PR Reviewer** | **{s.get('pr_reviewer', 0)}/100** |")
         lines.append("")
@@ -1359,6 +1358,7 @@ def _user_markdown_report(reports: List[UserReport]) -> str:
         lines.append("")
         lines.append("| Metric | Value |")
         lines.append("|--------|-------|")
+        lines.append(f"| PRs Analyzed | {m.prs_analyzed} |")
         lines.append(f"| Merge Rate | {m.pr_merge_rate:.0f}% |")
         lines.append(f"| Avg PR Size | {m.avg_pr_size:,} lines |")
         lines.append(f"| Avg Time to Merge | {m.avg_pr_time_to_merge_hours:.1f} hours |")
